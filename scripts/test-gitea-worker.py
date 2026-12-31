@@ -7,16 +7,13 @@ import secrets
 import ssl
 import subprocess as sp
 import tempfile
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import urllib.request
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
-from forge_fixture import port, retry_and_replay, verify_failure, wait, worker_stack
+from forge_fixture import webhook_relay, port, retry_and_replay, verify_failure, wait, worker_stack
 
 IMAGE = "gitea/gitea:28.3.0"
 
@@ -93,44 +90,6 @@ LEVEL = Info
     return forge, repo, origin, cert, token
 
 
-def webhook_relay(stack, server):
-    """Forward signed payloads unchanged and repeat the first Issue delivery."""
-    statuses = []
-    reopens = []
-
-    class Forward(BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = self.rfile.read(int(self.headers["Content-Length"]))
-            headers = {k: v for k, v in self.headers.items()
-                       if k.lower().startswith("x-gitea-") or k.lower() == "content-type"}
-            if self.headers.get("X-Gitea-Event") == "issues" and json.loads(body)["action"] == "reopened":
-                reopens.append((body, headers))
-            repeat = self.headers.get("X-Gitea-Event") == "issues" and not statuses
-            for _ in range(2 if repeat else 1):
-                request = urllib.request.Request(server + "/api/webhooks/tea", data=body, headers=headers)
-                with urllib.request.urlopen(request, timeout=10) as response:
-                    if repeat:
-                        statuses.append(response.status)
-            self.send_response(204)
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-    proxy = stack.enter_context(HTTPServer(("127.0.0.1", 0), Forward))
-    threading.Thread(target=proxy.serve_forever, daemon=True).start()
-    stack.callback(proxy.shutdown)
-    def replay_reopen():
-        body, headers = reopens[0]
-        headers = {k: v for k, v in headers.items() if k.lower() != "x-gitea-delivery"}
-        headers["X-Gitea-Delivery"] = str(uuid.uuid4())
-        request = urllib.request.Request(server + "/api/webhooks/tea", data=body, headers=headers)
-        with urllib.request.urlopen(request, timeout=10) as response:
-            assert response.status == 202
-
-    return proxy.server_port, statuses, replay_reopen
-
-
 def replace_during_confirmation(forge, api, repo, cli, policy, config, item, worker):
     policy.update(confirmPublish=True, verify="test -s providers.txt")
     config.write_text(json.dumps({"demo": policy}))
@@ -194,7 +153,7 @@ exit 1
 def exercise(tmp, stack, codex, runtime=False, replace=False, revoke=None):
     server_port = port()
     server = f"http://127.0.0.1:{server_port}"
-    hook_port, deliveries, replay_reopen = webhook_relay(stack, server)
+    hook_port, deliveries, replay_reopen = webhook_relay(stack, server + "/api/webhooks/tea", "gitea")
     forge, repo, origin, cert, token = start_forge(tmp, stack, hook_port)
     # Preserve the exact configured Git URL, but use owner/repo for API calls.
     cli, policy, config, worker, signing, _ = worker_stack(
@@ -226,11 +185,14 @@ def exercise(tmp, stack, codex, runtime=False, replace=False, revoke=None):
     issue = forge(api + "/issues", {"title": "Track GitLab and Gitea support", "body":
         "Make just one change. Create providers.txt with exactly one line: gitlab,gitea"})
     assert issue["number"] == 1
-    tasks = lambda: cli("work", "list", "--project", "demo", "--source", "issue")
-    wait(lambda: len(deliveries) == 2)
-    assert deliveries == [202, 200]
+    issues = lambda: cli("work", "list", "--project", "demo", "--source", "issue")
+    tasks = issues
+    wait(lambda: len(deliveries) == 3)
+    assert deliveries == [401, 202, 200]
     item, = tasks()
     assert item["status"] == "received" and item["url"] == issue["html_url"]
+    forge(api + "/issues/1", {"title": "Edited support request"}, "PATCH")
+    wait(lambda: tasks()[0]["title"] == "Edited support request")
     for state, expected in [("closed", "rejected"), ("open", "received")]:
         forge(api + "/issues/1", {"state": state}, "PATCH")
         wait(lambda: tasks()[0]["status"] == expected)
@@ -275,6 +237,8 @@ def exercise(tmp, stack, codex, runtime=False, replace=False, revoke=None):
                    and not e["details"].get("tag") for e in events)
     wait(branch_received)
     print("CLI confirmed the draft branch push", flush=True)
+    forge(api + "/issues/1", {"title": "Edited after draft"}, "PATCH")
+    wait(lambda: issues()[0]["title"] == "Edited after draft")
     for state, expected in [("closed", "pr_closed"), ("open", "pr_open")]:
         forge(api + "/pulls/" + str(pulls[0]["number"]), {"state": state}, "PATCH")
         wait(lambda: tasks()[0]["status"] == expected)
