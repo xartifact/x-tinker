@@ -182,6 +182,13 @@ test("cross-host events, duplicate deliveries, trusted Issues and PR feedback", 
       user: { id: 42 },
       labels: [{ name: "auto-dev" }],
     };
+    // All three connections reuse both repository 17 and delivery "id".
+    // A rejected request cannot reserve the ID, and a retry cannot enqueue twice.
+    const opened = { repository, action: "opened", sender: { id: 42 }, issue: ticket };
+    expect(await post("github", "issues", opened, "id", "bad")).toBe(401);
+    expect(await post("github", "issues", { ...opened, repository: { ...repository, id: 99 } }, "id")).toBe(403);
+    expect(await post("github", "issues", opened, "id")).toBe(202);
+    expect(await post("github", "issues", opened, "id")).toBe(200);
     expect(
       await post("github", "issues", {
         repository,
@@ -189,9 +196,6 @@ test("cross-host events, duplicate deliveries, trusted Issues and PR feedback", 
         sender: { id: 7 },
         issue: { ...ticket, number: 2 },
       }),
-    ).toBe(202);
-    expect(
-      await post("github", "issues", { repository, action: "opened", sender: { id: 42 }, issue: ticket }),
     ).toBe(202);
     await Bun.sleep(100);
     const { job: automatic } = await poll({ action: "claim" });

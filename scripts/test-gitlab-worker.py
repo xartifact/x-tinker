@@ -11,7 +11,7 @@ import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
 
-from forge_fixture import port, retry_and_replay, verify_failure, wait, worker_stack
+from forge_fixture import webhook_relay, port, retry_and_replay, verify_failure, wait, worker_stack
 
 IMAGE = "gitlab/gitlab-ce@sha256:ee679d1bf127f7494bf39b8028193b4fab2dc71705856c19fc6f78ef94fc3716"
 
@@ -117,16 +117,27 @@ def exercise(tmp, stack, info, codex, mr_pipeline):
     start_runner(stack, lab, origin, cert, name, repo["id"])
     cli, policy, config, worker, signing, callback = worker_stack(
         tmp, stack, codex, origin, cert, token, repo["id"], remote, "gitlab", "oauth2", port(), gateway)
-    lab(api + "/hooks", {"url": callback, "token": signing, "issues_events": True,
+    relay_port, deliveries, _ = webhook_relay(stack, callback, "gitlab", gateway)
+    lab(api + "/hooks", {"url": f"http://{gateway}:{relay_port}/hook", "token": signing, "issues_events": True,
                          "push_events": True, "tag_push_events": True,
                          "merge_requests_events": True, "pipeline_events": True})
     issue = lab(api + "/issues", {"title": "Track GitLab and Gitea support", "description":
         "Make just one change. Create providers.txt with exactly one line: gitlab,gitea"})
     print("Waiting for issue webhook", flush=True)
     tasks = lambda: cli("work", "list", "--project", "demo")
-    item, = wait(tasks, 60)
+    wait(lambda: len(deliveries) == 3, 60)
+    assert deliveries == [401, 202, 200]
+    item, = tasks()
     assert item["status"] == "received" and item["url"] == issue["web_url"]
-    verify_failure(cli, item, worker)
+    issue_api = api + "/issues/" + str(issue["iid"])
+    lab(issue_api, {"title": "Edited support request"}, "PUT")
+    wait(lambda: tasks()[0]["title"] == "Edited support request")
+    for action, expected in [("close", "rejected"), ("reopen", "received")]:
+        lab(issue_api, {"state_event": action}, "PUT")
+        wait(lambda: tasks()[0]["status"] == expected)
+    restored, = tasks()
+    assert restored["id"] == item["id"]
+    verify_failure(cli, restored, worker)
     assert len(lab(api + "/repository/branches")) == 1 and not lab(api + "/merge_requests")
     result, attempts = retry_and_replay(cli, item, policy, config, worker)
     assert attempts[0]["base"] == attempts[1]["base"] == lab(api + "/repository/branches/main")["commit"]["id"]

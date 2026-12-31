@@ -292,27 +292,52 @@ x-tinker retention apply --preview-file preview.json --confirm
 
 清理覆盖全部项目。控制台和新版 CLI 的预览文件模式会核对保存的天数和两类事件数量，变化时需重新预览。核对的是数量，不锁定具体事件 ID。旧版 `--cutoff` 参数仍可用，仅校验截止时间和引用关系。执行时重新检查当前保留期及引用关系。关联工作项或旧修复结果的运行时事件、活跃工作项引用的仓库事件、工作项及操作历史都会保留。活跃工作项的来源 Issue、关联 PR/MR、基线和产出提交相关事件受保护。已关闭但尚未合并的 PR/MR 仍可重开，系统会保留其关闭、重开和合并事件，以及产出提交的 CI 汇总事件。合并后，若没有其他活跃工作项引用，下次清理可移除这些过期记录。GitLab、Gitea 的仓库 ID 按平台和实例区分。清理后保留投递标识和已撤销的 GitHub 审查标识，避免重复处理。
 
-## 代码托管事件接入规划
+## 接入自托管 GitLab 与 Gitea
 
-| 平台 | PR/MR 和 Issue | CI 信号 |
+先在 x-tinker 登记项目，确认远程地址的实例、所有者和仓库路径与平台一致。新建项目无需填写 Webhook 密钥。接收事件只需要在服务端设置连接，无需向 x-tinker 提供个人访问令牌。
+
+以下两个连接分别绑定不同实例上的仓库。请将条目追加到现有 `X_TINKER_WEBHOOK_CONNECTIONS` 数组，保留其他连接。通过服务的环境配置分别注入 `LAB_HOOK_SECRET` 和 `TEA_HOOK_SECRET`，然后重新加载服务。
+
+```json
+[
+  {
+    "id": "lab",
+    "provider": "gitlab",
+    "instanceUrl": "https://gitlab.example.org",
+    "secretEnv": "LAB_HOOK_SECRET",
+    "repositories": [{"repositoryId": "42", "projectId": "team-api"}]
+  },
+  {
+    "id": "tea",
+    "provider": "gitea",
+    "instanceUrl": "https://git.example.org",
+    "secretEnv": "TEA_HOOK_SECRET",
+    "repositories": [{"repositoryId": "42", "projectId": "personal-web"}]
+  }
+]
+```
+
+`instanceUrl` 只填 HTTPS 源地址，可包含端口。GitLab 使用项目数字 ID，Gitea 使用仓库数字 ID，均以字符串填写。在对应仓库添加 JSON Webhook，将下表中的主机名换成平台可访问的接收服务域名。
+
+| 平台 | 回调地址与密钥 | 建议订阅 |
 |---|---|---|
-| GitHub | `push`、`pull_request`、`issues` | `workflow_run` 关联执行，`workflow_job` 补充失败步骤，外部 Checks 可接 `check_run`。[GitHub 事件文档](https://docs.github.com/en/webhooks/webhook-events-and-payloads) |
-| GitLab | Merge Request Hook、Issue 相关事件 | Pipeline Hook 和 Job Hook，使用项目内原生 ID 查询失败 Job。[GitLab 事件文档](https://docs.gitlab.com/user/project/integrations/webhook_events/) |
-| Gitea | 原生 `pull_request`、`issues` 及具体动作头 | 支持的实例订阅 `workflow_run`、`workflow_job`。外部 CI 发布提交状态时可以接 `status`。[Gitea Webhook 文档](https://docs.gitea.com/usage/repository/webhooks/) |
+| GitLab | `https://tinker.example.org/api/webhooks/lab`，Secret token 与 `LAB_HOOK_SECRET` 一致 | Push、Tag Push、Issue、Merge Request、Pipeline、Job |
+| Gitea | `https://tinker.example.org/api/webhooks/tea`，Secret 与 `TEA_HOOK_SECRET` 一致 | Push、Issues、Pull Request、Status，以及实例支持的 Workflow Run 和 Workflow Job |
 
-**接入**。在 Hono 增加按连接寻址的 Webhook 入口。每条连接明确平台、实例地址、凭据引用和允许的仓库。适配器校验 Webhook 原始请求，提取平台事件类型和交付标识，按「实例 + 平台仓库 ID」关联 x-tinker 项目。SDK 提供运行时事件。
+在「仓库事件」核对来源链接、分支和提交。使用默认审批策略时，新建 Issue 产生一个待审批工作项。编辑更新内容，关闭会撤销尚未执行的工作项，重开后恢复待审批。原样重投不会创建第二项。认证失败返回 `401`，未绑定仓库返回 `403`。排查时请保留平台的原始请求体、投递标识与验签请求头。
 
-**处理**。首版在回复前归一并保存已验证的投递，记录原生对象 ID、动作、分支或提交 SHA、时间和原平台链接。交付重试按平台投递标识去重。后续的日志补充与关联可从持久化记录异步执行。CI 聚合按执行、尝试和 Job 标识计算，迟到状态不能覆盖较新的结果。
+### 在临时实例复测
 
-**工作台**。收件箱增加平台、仓库、事件类型和分支筛选。PR/MR 和 Issue 动作默认进入活动视图。CI 失败或超时进入待分诊，取消和跳过只更新执行状态。详情保留失败 Job、原平台链接和关联拉取请求。日志查询使用连接对应的只读凭据，按需读取和脱敏。
+在装有 Docker、Bun、Python 3、Git、OpenSSL、bubblewrap 和 flock 的 Linux 主机上先执行 `pnpm install --frozen-lockfile` 与 `pnpm build`。GitLab 测试还需要宿主机提供 `gitlab-runner`。从仓库根目录运行以下命令。
 
-**处理事件**。外部 Agent 通过 CLI 获取事件和对应提交，再按自己的工作流调查或验证。
+```bash
+pnpm test
+python3 scripts/test-gitea-worker.py
+python3 scripts/test-gitlab-worker.py --mr-pipeline
+```
 
-### 交付顺序
+两个脚本启动独立平台和临时私有仓库。测试转发器取平台发出的第一份 Issue 请求，先替换认证字段，再发送原始请求两次，预期依次为 `401`、`202`、`200`。随后验证编辑、关闭、重开、审批、验证失败后重试、草稿和 CI 回流。默认用本地测试程序模拟 Agent 编辑，平台、Git 操作及 Webhook 投递均实际执行。GitLab 测试需要等待数据库迁移和 Runner 启动。
 
-1. 用 GitHub 测试仓库验证从鉴权、持久化、去重到收件箱的完整路径，覆盖 PR、Issue 和一条可追踪到提交的 CI 失败。
-2. 用同一组契约场景验收 GitLab 和 Gitea，并记录每个实例可用的 CI 信号。复测重复投递、乱序更新和服务重启恢复。
-3. 接入日志查询和 PR/MR 关联，补全事件详情。
 
 ## 事件架构
 

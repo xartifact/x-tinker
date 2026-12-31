@@ -1,4 +1,7 @@
 """Local P0 acceptance. Requires Linux, Docker, Bun, bwrap, Git, openssl and flock."""
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import uuid
 import json
 import os
 import secrets
@@ -153,3 +156,54 @@ def retry_and_replay(cli, item, policy, config, worker):
     assert any(row["id"] == attempts[1]["id"] and row["linked"] for row in cli("worker", "workspaces"))
     print("Conflicting replay rejected, original SHA and failed worktree preserved", flush=True)
     return result, attempts
+
+
+def webhook_relay(stack, callback, provider, host="127.0.0.1"):
+    """Exercise rejection, first receipt and duplicate using one real Issue body."""
+    statuses = []
+    reopens = []
+    lab = provider == "gitlab"
+    signature = "x-gitlab-token" if lab else "x-gitea-signature"
+
+    def forward(body, headers):
+        request = urllib.request.Request(callback, data=body, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            error.close()
+            return error.code
+
+    class Forward(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            headers = {k.lower(): v for k, v in self.headers.items()
+                       if k.lower().startswith("x-" + provider + "-")
+                       or k.lower() in ("content-type", "idempotency-key")}
+            issue = headers.get("x-" + provider + "-event") == ("Issue Hook" if lab else "issues")
+            if issue and not lab and json.loads(body)["action"] == "reopened":
+                reopens.append((body, headers))
+            if issue and not statuses:
+                invalid = "0" * len(headers[signature])
+                statuses.append(forward(body, {**headers, signature: invalid}))
+                statuses.append(forward(body, headers))
+                statuses.append(forward(body, headers))
+                print(provider, "invalid, first, duplicate", statuses, flush=True)
+                status = statuses[1]
+            else:
+                status = forward(body, headers)
+            self.send_response(status)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    proxy = stack.enter_context(HTTPServer((host, 0), Forward))
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    stack.callback(proxy.shutdown)
+
+    def replay_reopen():
+        body, headers = reopens[0]
+        assert forward(body, {**headers, "x-gitea-delivery": str(uuid.uuid4())}) == 202
+
+    return proxy.server_port, statuses, replay_reopen
