@@ -185,7 +185,8 @@ def exercise(tmp, stack, codex, runtime=False, replace=False, revoke=None):
     issue = forge(api + "/issues", {"title": "Track GitLab and Gitea support", "body":
         "Make just one change. Create providers.txt with exactly one line: gitlab,gitea"})
     assert issue["number"] == 1
-    tasks = lambda: cli("work", "list", "--project", "demo", "--source", "issue")
+    issues = lambda: cli("work", "list", "--project", "demo", "--source", "issue")
+    tasks = issues
     wait(lambda: len(deliveries) == 3)
     assert deliveries == [401, 202, 200]
     item, = tasks()
@@ -236,8 +237,8 @@ def exercise(tmp, stack, codex, runtime=False, replace=False, revoke=None):
                    and not e["details"].get("tag") for e in events)
     wait(branch_received)
     print("CLI confirmed the draft branch push", flush=True)
-    forge(api + "/issues/1", {"title": "Edited support request"}, "PATCH")
-    wait(lambda: tasks()[0]["title"] == "Edited support request")
+    forge(api + "/issues/1", {"title": "Edited after draft"}, "PATCH")
+    wait(lambda: issues()[0]["title"] == "Edited after draft")
     for state, expected in [("closed", "pr_closed"), ("open", "pr_open")]:
         forge(api + "/pulls/" + str(pulls[0]["number"]), {"state": state}, "PATCH")
         wait(lambda: tasks()[0]["status"] == expected)
