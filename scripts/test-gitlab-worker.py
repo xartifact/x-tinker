@@ -125,7 +125,11 @@ def exercise(tmp, stack, info, codex, mr_pipeline):
         "Make just one change. Create providers.txt with exactly one line: gitlab,gitea"})
     print("Waiting for issue webhook", flush=True)
     tasks = lambda: cli("work", "list", "--project", "demo")
-    wait(lambda: len(deliveries) == 3, 60)
+    # gitlab-ctl returns before the newly restarted Sidekiq is fetching jobs.
+    # Allow cold startup without sending a second Issue or fabricating a delivery.
+    def first_issue_processed():
+        return len(deliveries) == 3
+    wait(first_issue_processed, 240)
     assert deliveries == [401, 202, 200]
     item, = tasks()
     assert item["status"] == "received" and item["url"] == issue["web_url"]
