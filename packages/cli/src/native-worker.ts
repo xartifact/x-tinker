@@ -322,7 +322,7 @@ async function agentFiles(agent: Agent) {
   return { mounts, model, paths: [config, auth] };
 }
 async function profile(agent: Agent) {
-  const binary = Bun.which(agent);
+  const binary = Bun.which(agent, { PATH: process.env.PATH });
   const files = await agentFiles(agent);
   if (!files || !binary) throw Error("Missing agent or profile");
   const metadata = [];
@@ -370,7 +370,7 @@ export async function capabilities() {
   const found: Agent[] = [];
   for (const agent of Object.keys(adapters) as Agent[]) {
     try {
-      if (!Bun.which(agent) || !Bun.which("bwrap") || !(await agentFiles(agent))) continue;
+      if (!Bun.which(agent, { PATH: process.env.PATH }) || !Bun.which("bwrap", { PATH: process.env.PATH }) || !(await agentFiles(agent))) continue;
       await command(agent, ["--version"], { duration: 5000, clean: true });
       if (agent === "codex") await command(agent, ["login", "status"], { duration: 5000 });
       if (
@@ -436,7 +436,7 @@ export async function sandbox(
     "C.UTF-8",
   ];
   for (const name of ["node", "bun"]) {
-    const path = Bun.which(name);
+    const path = Bun.which(name, { PATH: process.env.PATH });
     if (path) args.push("--ro-bind", await realpath(path), "/tools/" + name);
   }
   if (agent) {
