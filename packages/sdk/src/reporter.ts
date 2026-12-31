@@ -22,10 +22,11 @@ export class ErrorReporter {
     metadata?: Record<string, string>,
   ): Promise<{ eventId: string; status: number } | null> {
     try {
+      const rate = this.config.sampleRate ?? 1;
+      if (!Number.isFinite(rate) || Math.random() >= rate) return null;
       const event = this.buildEvent(error, sourceFile, metadata);
       return await this.send(event);
-    } catch (err) {
-      console.error("[x-tinker] Failed to report error:", err);
+    } catch {
       return null;
     }
   }
@@ -83,13 +84,30 @@ export class ErrorReporter {
   /**
    * Send the event to the x-tinker server
    */
-  private async send(event: ErrorEvent): Promise<{ eventId: string; status: number }> {
-    const res = await fetch(`${this.config.serverUrl}/api/events`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(event),
-    });
-
-    return { eventId: event.id, status: res.status };
+  private async send(event: ErrorEvent): Promise<{ eventId: string; status: number } | null> {
+    const { timeoutMs = 3000, maxRetries = 2 } = this.config;
+    const timeout = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60_000) : 3000;
+    const retries = Number.isFinite(maxRetries) ? Math.min(5, Math.max(0, Math.floor(maxRetries))) : 2;
+    const body = JSON.stringify(event);
+    const url = new URL(this.config.serverUrl.replace(/\/+$/, "") + "/api/events");
+    if (!["http:", "https:"].includes(url.protocol)) return null;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          redirect: "manual",
+          signal: AbortSignal.timeout(timeout),
+        });
+        void res.body?.cancel().catch(() => {});
+        if (attempt >= retries || ![408, 425, 429, 500, 502, 503, 504].includes(res.status)) {
+          return { eventId: event.id, status: res.status };
+        }
+      } catch {
+        if (attempt >= retries) return null;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
+    }
   }
 }

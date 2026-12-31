@@ -7,12 +7,15 @@ import { resolve } from "node:path";
  * In production with UI_DIST_PATH set, serves the built UI as a SPA fallback.
  */
 export function serve(app: Hono, port: number): void {
-  console.log(`[x-tinker] Starting on http://localhost:${port}`);
+  const hostname = process.env.X_TINKER_HOST ?? "0.0.0.0";
+  console.log(`[x-tinker] Starting on http://${hostname}:${port}`);
 
   const uiDist = process.env.UI_DIST_PATH;
-  if (uiDist && existsSync(uiDist)) {
-    const indexHtml = readFileSync(resolve(uiDist, "index.html"), "utf-8");
+  const indexPath = uiDist && resolve(uiDist, "index.html");
+  if (uiDist && indexPath && existsSync(indexPath)) {
+    const indexHtml = readFileSync(indexPath, "utf-8");
 
+    app.get("/", (c) => c.html(indexHtml));
     app.get("/*", (c) => {
       const url = new URL(c.req.url);
       const filePath = resolve(uiDist, url.pathname.slice(1));
@@ -35,12 +38,19 @@ export function serve(app: Hono, port: number): void {
     });
 
     console.log(`[x-tinker] Serving UI from ${uiDist}`);
+  } else {
+    app.get("/", (c) => c.json({ service: "x-tinker", status: "ok" }));
   }
 
   Bun.serve({
+    hostname,
     port,
     fetch: app.fetch,
   });
 
-  console.log(`[x-tinker] Ready at http://localhost:${port}`);
+  if (process.env.X_TINKER_LOOPBACK === "1" && !["0.0.0.0", "::", "localhost", "127.0.0.1"].includes(hostname)) {
+    Bun.serve({ hostname: "127.0.0.1", port, fetch: app.fetch });
+  }
+
+  console.log(`[x-tinker] Ready at http://${hostname}:${port}`);
 }

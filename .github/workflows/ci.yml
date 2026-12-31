@@ -20,7 +20,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -28,80 +34,79 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: bun install
+        run: pnpm install --frozen-lockfile
 
       - name: Typecheck
-        run: bun run typecheck
+        run: pnpm typecheck
 
-      - name: Build shared
-        run: cd packages/shared && bun run build
+      - name: Build
+        run: pnpm build
 
-      - name: Build SDK
-        run: cd packages/sdk && bun run build
-
-      - name: Build UI
-        run: bun run build:ui
+      - name: Test server and UI
+        run: pnpm test
+      - name: Verify release tags and retries offline
+        run: bash scripts/test-publish-sdk.sh
 
   publish-sdk:
     needs: check
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/ci/'))
+    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
       packages: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
         with:
-          bun-version: latest
+          node-version: 24
+          package-manager-cache: false
 
       - name: Install dependencies
-        run: bun install
+        run: pnpm install --frozen-lockfile
 
-      - name: Build shared
-        run: cd packages/shared && bun run build
+      - name: Build
+        run: pnpm --filter @xartifact/x-tinker-sdk... build
 
-      - name: Build SDK
-        run: cd packages/sdk && bun run build
+      - name: Set prerelease version
+        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v')
+        run: |
+          SHA=$(git rev-parse --short HEAD)
+          VER=$(jq -r '.version' packages/shared/package.json)
+          for manifest in packages/shared/package.json packages/sdk/package.json; do
+            jq --arg version "$VER-ci.$SHA" '.version = $version' "$manifest" > "$manifest.tmp"
+            mv "$manifest.tmp" "$manifest"
+          done
 
-      - name: Configure bun for GitHub Packages
+      - name: Publish shared and SDK to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "@xartifact:registry=https://npm.pkg.github.com" > .npmrc
-          echo "//npm.pkg.github.com/:_authToken=${{ secrets.GITHUB_TOKEN }}" >> .npmrc
+          echo '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> .npmrc
+          bash scripts/publish-sdk.sh https://npm.pkg.github.com
 
-      - name: Replace workspace deps with published versions
+      - name: Publish shared and SDK to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          # Replace workspace:* with ^0.1.0 before publish
-          find packages -name 'package.json' ! -path '*/node_modules/*' -exec \
-            sed -i 's/"workspace:\*"/"^0.1.0"/g' {} +
-
-      - name: Publish @xartifact/x-tinker-shared
-        run: bun publish
-        working-directory: packages/shared
-
-      - name: Publish @xartifact/x-tinker-sdk
-        run: bun publish
-        working-directory: packages/sdk
-
-      - name: Restore workspace deps
-        if: always()
-        run: |
-          # Restore workspace:* from lockfile
-          bun install --frozen-lockfile
+          echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > .npmrc
+          bash scripts/publish-sdk.sh https://registry.npmjs.org
 
   docker:
     needs: check
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/'))
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v'))
     permissions:
       contents: read
       packages: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -116,6 +121,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # `alpha` must be produced for every non-main, non-tag ref: the deploy job
+      # pulls that tag for branch builds. Without the rule the build pushed only
+      # branch/sha/latest, so the pull failed with "manifest unknown" while this
+      # job still reported success — a green build followed by a failed deploy.
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -128,8 +137,10 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=alpha,enable=${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main' }}
 
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -139,3 +150,170 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy:
+    needs: docker
+    concurrency:
+      group: x-tinker-x99
+      cancel-in-progress: false
+    runs-on: self-hosted
+    if: github.ref == 'refs/heads/main' && vars.X_TINKER_AUTO_DEPLOY == 'true'
+    steps:
+      # 部署目录在 /opt/xartifact（非 ~/Docker）：runner 已迁移到 AUR 包
+      # github-actions-bin，其 systemd 沙箱含 InaccessiblePaths=/home，且 runner
+      # Runner 使用独立的服务账号与工作目录。
+      # 也读不到 /home。drop-in 只放行 ReadWritePaths=/var/lib/github-actions
+      # /opt/xartifact。x-cartographer / x-herald 同此形态。
+      - name: Deploy to x99 (/opt/xartifact/x-tinker)
+        env:
+          # main 部署 latest；其他分支（ci/**, feat/**, fix/**）部署 alpha
+          IMAGE_TAG: ${{ (github.ref == 'refs/heads/main') && 'latest' || 'alpha' }}
+          IMAGE_DIGEST: ${{ needs.docker.outputs.digest }}
+          IMAGE_REPOSITORY: ghcr.io/${{ github.repository }}
+          CONTAINER: x-tinker
+          DEPLOY_DIR: /opt/xartifact/x-tinker
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Missing or invalid build digest"; exit 1; }
+          export IMAGE_TAG="$IMAGE_TAG@$IMAGE_DIGEST"
+          candidate="$IMAGE_REPOSITORY:$IMAGE_TAG"
+
+          # Read the resolved env_file values in a pipe. Never log the rendered configuration.
+          receiver_source=$(docker-compose config --format json 2>/dev/null | python3 -c '
+          import json, posixpath, subprocess, sys
+          try:
+              config = json.load(sys.stdin)
+              service = config["services"][sys.argv[1]]
+              token = service["environment"].get("X_TINKER_ADMIN_TOKEN")
+          except (ValueError, KeyError, TypeError, AttributeError):
+              sys.exit("Cannot resolve service configuration. Check Compose files and env_file permissions.")
+          if not isinstance(token, str) or not token.strip():
+              sys.exit("Set X_TINKER_ADMIN_TOKEN in the service environment before deploying.")
+          env = service["environment"]
+          secret = env.get("X_TINKER_XCART_WEBHOOK_SECRET") or ""
+          path = env.get("X_TINKER_XCART_WEBHOOK_SECRET_FILE") or ""
+          if (secret and path) or (secret and not secret.strip()) or (path and not posixpath.isabs(path)):
+              sys.exit("Invalid x-cart receiver configuration. Use one nonblank key or an absolute container file path.")
+          if service.get("image") != sys.argv[2]:
+              sys.exit("Compose image differs from this build. Check IMAGE_TAG and overrides.")
+          # Compare engine names, not Compose aliases. Migrations require a separate cutover.
+          name = sys.argv[1]
+          existing = subprocess.check_output(["docker", "container", "ls", "-aq", "--no-trunc",
+              "--filter", "name=^/" + name + "$"], text=True).strip()
+          live = None
+          if existing:
+              live = json.loads(subprocess.check_output(["docker", "container", "inspect", existing]))[0]
+              old_env = dict(v.split("=", 1) for v in live["Config"]["Env"] if "=" in v)
+          for variable, target in [("DB_DIR", "/data"), ("CONFIG_ROOT", "/config")]:
+              mount = next((m for m in service.get("volumes", []) if m["target"] == target), {})
+              kind = mount.get("type")
+              source = mount.get("source")
+              if kind == "volume":
+                  source = config.get("volumes", {}).get(source, {}).get("name")
+              if (env.get(variable) != target or kind not in ("volume", "bind") or not source
+                      or mount.get("read_only") or mount.get("volume", {}).get("subpath")):
+                  sys.exit("Require writable persistent storage at " + target)
+              if live:
+                  old = next((m for m in live["Mounts"] if m["Destination"] == target), {})
+                  if (old_env.get(variable) != target or old.get("Type") != kind
+                          or old.get("Name" if kind == "volume" else "Source") != source
+                          or old.get("Subpath")):
+                      sys.exit("Storage mismatch at " + target + ". Check migration overrides before deploying.")
+          print("file" if path else "direct" if secret else "disabled")
+          ' "$CONTAINER" "$candidate")
+
+          echo "Pulling build $IMAGE_DIGEST"
+          docker pull "$candidate"
+          expected=$(docker image inspect --format '{{.Id}}' "$candidate")
+          # Use the candidate's reader and Compose mounts before replacing the live service.
+          if [[ "$receiver_source" == file ]]; then
+            docker-compose run --rm --no-deps -T --pull never --entrypoint bun "$CONTAINER" \
+              --no-env-file -e '
+                import { integrationSecret } from "/app/src/secret-source.ts";
+                const name = "X_TINKER_XCART_WEBHOOK_SECRET";
+                if (!process.env[name + "_FILE"] || !await integrationSecret(process.env, name))
+                  process.exit(1);
+              ' >/dev/null 2>&1 || {
+                echo "Cannot validate x-cart receiver key in the candidate container. Check file, mount and permissions."
+                exit 1
+              }
+          fi
+          previous=$(docker container ls -aq --filter "name=^/${CONTAINER}$")
+          if [[ -n "$previous" ]]; then
+            old=$(docker container inspect --format '{{.Image}}' "$previous")
+            if [[ "$old" != "$expected" ]]; then
+              rollback="rollback-${old#sha256:}"
+              docker image tag "$old" "$IMAGE_REPOSITORY:$rollback"
+              echo "Previous image retained locally as IMAGE_TAG=$rollback"
+            fi
+          fi
+
+          echo "Starting service..."
+          docker-compose up -d --no-build --pull never "$CONTAINER"
+          actual=$(docker container inspect --format '{{.Image}}' "$CONTAINER")
+          [[ "$actual" == "$expected" ]] || { echo "Running image differs from this build"; exit 1; }
+
+          echo "Waiting for service to be ready..."
+          MAX_RETRIES=30
+          RETRY_COUNT=0
+
+          while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+            CONTAINER_STATUS=$(docker inspect --format='{{.State.Status}}' "$CONTAINER" 2>/dev/null || echo "unknown")
+            if [ "$CONTAINER_STATUS" = "exited" ] || [ "$CONTAINER_STATUS" = "dead" ]; then
+              echo "✗ Container has stopped (status: $CONTAINER_STATUS)"
+              exit 1
+            fi
+
+            # 容器内健康探针（容器内端口始终 3200）
+            HTTP_CODE=$(docker exec "$CONTAINER" bun -e "fetch('http://localhost:3200/health').then(r=>console.log(r.status)).catch(()=>console.log(0))" 2>/dev/null || echo "0")
+
+            if [ "$HTTP_CODE" = "200" ]; then
+              # Read the token inside the container. Do not pass it in arguments or follow redirects.
+              docker exec "$CONTAINER" bun -e '
+                const token = process.env.X_TINKER_ADMIN_TOKEN?.trim();
+                const url = "http://127.0.0.1:3200/trpc/session";
+                const probe = (headers) => fetch(url, {
+                  headers, redirect: "error", signal: AbortSignal.timeout(5000),
+                });
+                try {
+                  if (!token || (await probe({})).status !== 401) process.exit(1);
+                  const res = await probe({ Authorization: "Bearer " + token });
+                  if (res.status !== 200 || (await res.json()).authenticated !== true) process.exit(1);
+                } catch { process.exit(1); }
+              ' || { echo "Management authentication check failed"; exit 1; }
+              # An unreadable key returns 503 even when /health and /trpc/session pass.
+              docker exec "$CONTAINER" bun --no-env-file -e '
+                const env = process.env;
+                if (!env.X_TINKER_XCART_WEBHOOK_SECRET && !env.X_TINKER_XCART_WEBHOOK_SECRET_FILE)
+                  process.exit(0);
+                try {
+                  const res = await fetch("http://127.0.0.1:3200/api/xcart/tasks", {
+                    method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+                  });
+                  if (res.status !== 401 || (await res.json()).error !== "Invalid x-cart signature")
+                    process.exit(1);
+                } catch { process.exit(1); }
+              ' || { echo "Configured x-cart receiver check failed"; exit 1; }
+              echo "✓ Service and management authentication are healthy"
+              break
+            fi
+
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
+              echo "✗ Health check timeout after $MAX_RETRIES attempts (150s)"
+              echo "Last HTTP code: $HTTP_CODE"
+              exit 1
+            fi
+
+            echo "  Attempt $RETRY_COUNT/$MAX_RETRIES (HTTP: $HTTP_CODE), retrying in 5s..."
+            sleep 5
+          done
+
+          echo ""
+          echo "Container status:"
+          docker-compose ps
+
+          echo ""
+          echo "✓ Deployment completed successfully"
