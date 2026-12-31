@@ -159,6 +159,16 @@ function SyncPanel({ project }: { project: Project }) {
       <Loading label={zh ? "正在检查仓库授权" : "Checking repository access"} />
     );
   const { options } = info.data;
+  const manage = (
+    <Button asChild variant="link" className="min-h-11 px-0">
+      <Link
+        to="/settings"
+        search={{ section: "credentials", projectId: project.id }}
+      >
+        {zh ? "管理项目凭据" : "Manage credentials"}
+      </Link>
+    </Button>
+  );
   const binding = info.data.publicIssue;
   if (binding)
     return (
@@ -214,6 +224,7 @@ function SyncPanel({ project }: { project: Project }) {
                 ? "已同步到收件箱"
                 : "Synced to inbox")}
         </div>
+        {manage}
         {supplement.isError && (
           <p role="alert">
             {zh
@@ -231,14 +242,7 @@ function SyncPanel({ project }: { project: Project }) {
             ? "此项目尚无通过仓库检测的凭据。请授权该仓库并运行权限检测。"
             : "Grant this repository access and run the permission check first."}
         </p>
-        <Button asChild variant="link" className="min-h-11 px-0">
-          <Link
-            to="/settings"
-            search={{ section: "credentials", projectId: project.id }}
-          >
-            {zh ? "管理项目凭据" : "Manage credentials"}
-          </Link>
-        </Button>
+        {manage}
       </div>
     );
   const grant = options.find((o) => o.binding === credential);
