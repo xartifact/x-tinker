@@ -1,14 +1,15 @@
 {
   "name": "@xartifact/x-tinker-sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": false,
   "type": "module",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./src/index.ts",
-      "types": "./src/index.ts"
+      "source": "./src/index.ts",
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
     }
   },
   "repository": {
@@ -16,21 +17,13 @@
     "url": "https://github.com/xartifact/x-tinker.git"
   },
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com",
-    "main": "dist/index.js",
-    "types": "dist/index.d.ts",
-    "exports": {
-      ".": {
-        "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
-      }
-    }
+    "access": "public"
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "vite build",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -42,6 +35,8 @@
   "devDependencies": {
     "typescript": "^5.3.3",
     "@types/bun": "latest",
-    "hono": "^4.12.27"
+    "hono": "^4.12.27",
+    "vite": "^8",
+    "vite-plugin-dts": "^5"
   }
 }

@@ -1,0 +1,16 @@
+{
+  "name": "@xartifact/x-tinker-cli",
+  "version": "0.1.0",
+  "description": "Operate the x-tinker event inbox and project registry",
+  "type": "module",
+  "bin": {
+    "x-tinker": "./src/index.ts"
+  },
+  "files": ["src", "skills"],
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "bun": ">=1.3.0"
+  }
+}

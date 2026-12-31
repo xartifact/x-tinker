@@ -47,8 +47,9 @@ export interface ErrorEvent {
   frames: StackFrame[];
   /** Source context for the top frame */
   sourceContext: SourceContext;
-  /** GitHub repository info for source code access */
+  /** Git repository info for source code access */
   repository?: {
+    /** Full namespace, including any GitLab subgroups (for example company/team). */
     owner: string;
     name: string;
     /** Commit SHA at time of error */
@@ -91,90 +92,94 @@ export interface FixResult {
 }
 
 /**
- * LLM configuration for non-coding tasks (analysis, summarization, classification).
- * Not used for code modification — that's handled by AgentConnection.
- */
-export interface LLMConfig {
-  provider: string;
-  model: string;
-  apiKey: string;
-  baseUrl: string;
-  maxTokens: number;
-  temperature: number;
-}
-
-/**
- * Agent pipeline step identifiers
- */
-export type PipelineStep =
-  | "receive"
-  | "analyze"
-  | "generate_patch"
-  | "apply_patch"
-  | "verify"
-  | "commit"
-  | "record";
-
-// ─── App Configuration (for frontend) ────────────────────────
-
-/**
- * Coding Agent configuration via ACP/A2A protocol.
- * x-tinker delegates code modification to an external Coding Agent (e.g. OpenCode, Claude Code).
- */
-export interface AgentConnection {
-  /** Agent provider name (e.g., "opencode", "claude-code") */
-  provider: string;
-  /** Agent config as semicolon-separated key=value pairs (e.g., "timeout_ms=120000") */
-  config: string;
-}
-
-/**
- * Repository configuration for source code access
+ * Repository metadata for the registered project.
  */
 export interface RepoConfig {
-  /** Local path to Project A's source */
+  /** Verified by the server when creating a project from a repository listing. */
+  selectedRepository?: { provider: "gitlab" | "gitea"; repositoryId: string };
+  /** Optional checkout path for external tooling */
   projectPath: string;
-  /** GitHub remote URL (for PR creation) */
+  /** Repository remote URL */
   remote: string;
-  /** Branch prefix for auto-fix branches */
-  branchPrefix: string;
+  /** @deprecated Historical auto-fix setting preserved in existing project records */
+  branchPrefix?: string;
 }
 
 /**
- * Full app configuration stored on disk
+ * Maps the projectId reported by the SDK to its source repository.
  */
-export interface AppConfig {
-  /** Coding Agent config for code modification (ACP/A2A) */
-  agent: AgentConnection;
-  /** LLM config for non-coding tasks (analysis, summarization) */
-  llm: LLMConfig;
+export const ciFixPolicies = ["off", "approve", "draft_pr"] as const;
+export type CiFixPolicy = (typeof ciFixPolicies)[number];
+
+/** Harnesses an x-arbiter node can drive. Mirrors the adapters that node detects. */
+export const dispatchHarnesses = ["omp", "pi", "codex", "grok"] as const;
+export type DispatchHarness = (typeof dispatchHarnesses)[number];
+
+export interface ProjectConfig {
+  namespaceId?: string;
+  id: string;
+  name: string;
   repo: RepoConfig;
+  /** Verification command as a hint for external tooling */
+  verifyCommand?: string;
+  /**
+   * What to do with a CI failure. `off` records the run only.
+   * `approve` waits for a person. `draft_pr` marks the work item approved and
+   * dispatches it to the x-arbiter node that owns the checkout.
+   */
+  ciFix?: CiFixPolicy;
+  /** Absent preserves existing per-project settings. Shared execution is opt-in. */
+  executionMode?: "connect" | "shared" | "off" | "custom" | "worker";
+  issueRule?: {authorId:string;label:string} | null;
+  worker?: {id:string;agent:DispatchHarness};
+  /**
+   * Base URL of the x-arbiter node that owns this project's checkout. Absent
+   * means this project cannot dispatch: the item stays `approved` with an
+   * error naming what is missing.
+   */
+  repairConnection?: {
+    origin: string; provider: string; instance: string; resource: string; harness: DispatchHarness;
+    publish: boolean; remote: string; namespaceId: string; connection: string; version: string; capability: string;
+  };
+  arbiterNodeId?: string;
+  arbiterUrl?: string;
+  /**
+   * Directory on that node under which it creates the fix worktree. The node
+   * refuses a value outside its configured run roots.
+   */
+  runRoot?: string;
+  /** Harness the node drives for this project's fix run. */
+  harness?: DispatchHarness;
+  /**
+   * x-cart product whose tasks this project receives. Absent means the project
+   * claims none; a product bound to zero or many projects is stored unbound.
+   */
+  xcartProductId?: string;
+}
+
+export interface AppConfig {
+  namespaces?: { id: string; name: string }[];
+  projects: ProjectConfig[];
   server: {
     port: number;
+    retentionDays?: number;
+    execution?: { arbiterUrl: string; runRoot: string; harness: DispatchHarness } | null;
   };
 }
 
-/**
- * Default app configuration
- */
 export const DEFAULT_APP_CONFIG: AppConfig = {
-  agent: {
-    provider: "acp",
-    config: "",
-  },
-  llm: {
-    provider: "openai",
-    model: "gpt-4o",
-    apiKey: "",
-    baseUrl: "",
-    maxTokens: 2048,
-    temperature: 0.1,
-  },
-  repo: {
-    projectPath: "/Users/binzhan/Workspaces/github/xartifact/x-llm-gateway",
-    remote: "",
-    branchPrefix: "auto-fix",
-  },
+  projects: [
+    {
+      id: "default",
+      name: "Default Project",
+      repo: {
+        projectPath: "",
+        remote: "",
+      },
+      verifyCommand: "",
+      ciFix: "off",
+    },
+  ],
   server: {
     port: 3200,
   },

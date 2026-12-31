@@ -10,3 +10,8 @@ coverage/
 .turbo/
 .x-tinker/
 *.jsonl
+
+__pycache__/
+
+*.tsbuildinfo
+*.bak

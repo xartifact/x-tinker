@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+**/.npmrc*
+**/.env*
+**/*.tsbuildinfo
+**/.x-tinker
+**/*.jsonl
+.git

@@ -3,24 +3,42 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: x-tinker
+    container_name: ${X_TINKER_CONTAINER_NAME:-x-tinker}
     ports:
       - "${PORT:-3200}:3200"
     environment:
       NODE_ENV: production
       PORT: 3200
       DB_DIR: /data
-      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
-      LLM_MODEL: ${LLM_MODEL:-gpt-4o}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_BASE_URL: ${LLM_BASE_URL:-}
-      PROJECT_A_PATH: ${PROJECT_A_PATH:-/project-a}
+      CONFIG_ROOT: /config
+      X_TINKER_ADMIN_TOKEN: ${X_TINKER_ADMIN_TOKEN:-}
+      X_TINKER_GIT_HOSTS: ${X_TINKER_GIT_HOSTS:-}
+      X_TINKER_CREDENTIAL_KEY_FILE: ${X_TINKER_CREDENTIAL_KEY_FILE:-}
+      X_TINKER_CREDENTIAL_KEY: ${X_TINKER_CREDENTIAL_KEY:-}
+      X_TINKER_WEBHOOK_CONNECTIONS: ${X_TINKER_WEBHOOK_CONNECTIONS:-}
+      X_TINKER_WEBHOOK_PUBLIC_URL: ${X_TINKER_WEBHOOK_PUBLIC_URL:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      GITHUB_WEBHOOK_SECRET_FILE: ${GITHUB_WEBHOOK_SECRET_FILE:-}
+      GITLAB_WEBHOOK_SECRET: ${GITLAB_WEBHOOK_SECRET:-}
+      GITLAB_WEBHOOK_SECRET_FILE: ${GITLAB_WEBHOOK_SECRET_FILE:-}
+      GITEA_WEBHOOK_SECRET: ${GITEA_WEBHOOK_SECRET:-}
+      GITEA_WEBHOOK_SECRET_FILE: ${GITEA_WEBHOOK_SECRET_FILE:-}
+      X_TINKER_CONNECT_TARGETS: ${X_TINKER_CONNECT_TARGETS:-[]}
+      X_TINKER_CONNECT_APPROVAL_TOKEN_FILE: ${X_TINKER_CONNECT_APPROVAL_TOKEN_FILE:-}
+      X_TINKER_CART_CONNECT: ${X_TINKER_CART_CONNECT:-}
+      X_TINKER_CART_CONNECT_TOKEN_FILE: ${X_TINKER_CART_CONNECT_TOKEN_FILE:-}
+      X_TINKER_XCART_WEBHOOK_SECRET_FILE: ${X_TINKER_XCART_WEBHOOK_SECRET_FILE:-}
+      X_TINKER_XCART_WEBHOOK_SECRET: ${X_TINKER_XCART_WEBHOOK_SECRET:-}
+      X_TINKER_ARBITER_TOKEN_FILE: ${X_TINKER_ARBITER_TOKEN_FILE:-}
+      X_TINKER_DISPATCH_SECRET_FILE: ${X_TINKER_DISPATCH_SECRET_FILE:-}
+      X_TINKER_ARBITER_TOKEN: ${X_TINKER_ARBITER_TOKEN:-}
+      X_TINKER_DISPATCH_SECRET: ${X_TINKER_DISPATCH_SECRET:-}
+      X_TINKER_PUBLIC_URL: ${X_TINKER_PUBLIC_URL:-}
     volumes:
       - tinker_data:/data
-      # Mount Project A source code if needed for reading source context
-      - ${PROJECT_A_HOST_PATH:-./project-a}:/project-a:ro
+      - tinker_config:/config
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3200/health || exit 1"]
+      test: ["CMD", "bun", "-e", "if (!(await fetch('http://127.0.0.1:3200/health')).ok) process.exit(1)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -29,4 +47,6 @@ services:
 
 volumes:
   tinker_data:
+    driver: local
+  tinker_config:
     driver: local

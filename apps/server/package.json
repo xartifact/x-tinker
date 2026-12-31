@@ -1,22 +1,23 @@
 {
   "name": "@xartifact/x-tinker-server",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
   "type": "module",
   "main": "src/index.ts",
+  "files": ["src"],
   "scripts": {
     "dev": "bun run --watch src/index.ts",
     "start": "bun run src/index.ts",
+    "test": "bun test test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "hono": "^4",
     "@hono/trpc-server": "^0",
-    "@trpc/server": "^11",
+    "@trpc/server": "catalog:",
     "zod": "^3",
     "drizzle-orm": "^0.45.1",
     "@xartifact/x-tinker-shared": "workspace:*",
-    "@xartifact/x-tinker-core": "workspace:*",
     "@xartifact/x-tinker-db": "workspace:*"
   },
   "devDependencies": {
