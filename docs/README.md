@@ -137,6 +137,14 @@ export X_TINKER_PUBLIC_URL='https://<tinker-host>'    # 回调地址的基址
 
 用 `scripts/test-arbiter-dispatch.sh /path/to/x-arbiter` 验证跨仓库对账。两边需先安装依赖。脚本分别验证 Issue、运行时和 CI 修复，覆盖迟到的仓库绑定及 CI 重跑通过后找回已交付的 PR。三种场景均借用 arbiterd 的测试环境，在临时 Git 仓库中运行模拟 Agent 和 gh，截留回调，先投递模拟的 GitHub 签名关闭事件，再通过真实网关查回结果，验证工作项直接进入 `pr_closed`。不会发布真实 PR。
 
+要验证真实 Codex 委托，在 Linux 上安装 Git、Bun 和可用的 bubblewrap，准备已登录的 Codex（使用 `$CODEX_HOME/auth.json`，默认目录为 `~/.codex`）和已安装依赖、支持上述派发能力的 x-arbiter dev/next 工作区。以下命令会使用账号额度，需允许访问模型服务。请仅在可信的两个工作区中运行，沙箱会只读挂载该账号的认证文件。
+
+```sh
+CODEX_BIN=/absolute/path/to/codex bun --conditions=source scripts/test-arbiter-codex.mjs --codex /path/to/x-arbiter
+```
+
+`CODEX_BIN` 指向独立可执行文件，默认使用 `~/.codex/packages/standalone/current/bin/codex`。脚本在本机启动临时网关，经签名 Issue 和审批调用原生 `/v1/dispatch`，不启动 Worker。Codex 修改一道加法样例，主机比对内容并提交到临时裸仓库。只有草稿 PR 发布使用模拟 gh。脚本核对签名回调、重复投递、分支 SHA 和未变的主分支，结束后删除临时目录。不会修改生产配置或向 GitHub 推送。
+
 结果由节点签名回调到 `POST /api/dispatch/callback`，请求头 `X-XTinker-Signature-256` 是原始请求体的 HMAC-SHA256。签名不对返回 `401`；不是已存 run id 的回调被忽略；同一结果重复回调返回 `200` 且不改状态。成功结果须包含原仓库的 HTTPS PR 或 MR 链接及完整提交 SHA。带凭据、查询参数、错误仓库或与失败信息冲突的成功回调返回 400，工作项继续等待有效结果。脚本或 Agent 报告失败时置为 `failed`。
 
 ## 接收 Issue 与 x-cart 任务
